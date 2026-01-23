@@ -1,0 +1,507 @@
+openapi: 3.0.3
+info:
+  title: Enterprise ERP API (Drill Project)
+  description: |
+    # Enterprise Resource Planning (ERP) API Specification
+
+    Skema ini dirancang untuk latihan pendalaman **Java Spring Boot** dengan fokus pada arsitektur Enterprise.
+
+    ## Core Concepts
+    * **Double Entry Logic**: Modul Accounting harus memastikan Debit = Credit.
+    * **Budget Control**: Setiap Request (OPEX/CAPEX) harus divalidasi terhadap sisa budget (Budget - Actual - Committed).
+    * **Asset Lifecycle**: CAPEX Request yang sukses akan menjadi Asset yang mengalami depresiasi.
+    * **Audit Trail**: Setiap state change harus tercatat.
+
+    ## Modul Utama
+    1.  **Auth & RBAC**: Security layer.
+    2.  **Budgeting**: Planning (CAPEX vs OPEX).
+    3.  **Procurement**: Execution of budget.
+    4.  **Asset Management**: Lifecycle & Depreciation.
+    5.  **Accounting**: Financial recording.
+
+  version: 1.0.0
+  contact:
+    name: Spring Boot Drill Developer
+    email: dev@example.com
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local Development Server
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    # --- ENUMS ---
+    BudgetType:
+      type: string
+      enum: [OPEX, CAPEX]
+    RequestStatus:
+      type: string
+      enum: [DRAFT, SUBMITTED, APPROVED, REJECTED, CANCELLED]
+    AssetStatus:
+      type: string
+      enum: [ACTIVE, MAINTENANCE, DISPOSED, WRITTEN_OFF]
+    DepreciationMethod:
+      type: string
+      enum: [STRAIGHT_LINE, DOUBLE_DECLINING]
+
+    # --- SHARED OBJECTS ---
+    Money:
+      type: number
+      format: double
+      description: Representasi uang. Di Java gunakan BigDecimal.
+      example: 15000000.00
+
+    UUID:
+      type: string
+      format: uuid
+      example: "123e4567-e89b-12d3-a456-426614174000"
+
+    AuditInfo:
+      type: object
+      properties:
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+
+    # --- AUTH & USERS ---
+    User:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        roles:
+          type: array
+          items:
+            type: string
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+
+    # --- MASTER DATA ---
+    Department:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        code:
+          type: string
+          example: "IT-DEPT"
+        name:
+          type: string
+          example: "Information Technology"
+
+    CostCenter:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        code:
+          type: string
+          example: "CC-001"
+        name:
+          type: string
+
+    # --- BUDGETING ---
+    BudgetHeader:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        fiscal_year:
+          type: integer
+          example: 2026
+        department_id:
+          $ref: "#/components/schemas/UUID"
+        type:
+          $ref: "#/components/schemas/BudgetType"
+        total_amount:
+          $ref: "#/components/schemas/Money"
+        status:
+          $ref: "#/components/schemas/RequestStatus"
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/BudgetLine"
+
+    BudgetLine:
+      type: object
+      description: Detail budget per akun/kategori.
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        coa_account_id:
+          $ref: "#/components/schemas/UUID"
+          description: Link ke Chart of Accounts.
+        amount_allocated:
+          $ref: "#/components/schemas/Money"
+        description:
+          type: string
+
+    BudgetUtilization:
+      type: object
+      properties:
+        budget_limit:
+          $ref: "#/components/schemas/Money"
+        actual_used:
+          $ref: "#/components/schemas/Money"
+          description: Uang yang sudah keluar (Paid).
+        committed:
+          $ref: "#/components/schemas/Money"
+          description: Uang yang sedang dalam proses PR/PO tapi belum bayar.
+        remaining:
+          $ref: "#/components/schemas/Money"
+          description: budget_limit - (actual_used + committed)
+
+    # --- CAPEX & ASSETS ---
+    CapexRequest:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        budget_line_id:
+          $ref: "#/components/schemas/UUID"
+        asset_name:
+          type: string
+        estimated_cost:
+          $ref: "#/components/schemas/Money"
+        useful_life_months:
+          type: integer
+          description: Umur ekonomis aset dalam bulan untuk perhitungan depresiasi.
+        justification:
+          type: string
+        status:
+          $ref: "#/components/schemas/RequestStatus"
+
+    Asset:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        asset_tag:
+          type: string
+          description: Barcode/Tag unik fisik aset.
+        name:
+          type: string
+        acquisition_date:
+          type: string
+          format: date
+        acquisition_cost:
+          $ref: "#/components/schemas/Money"
+        book_value:
+          $ref: "#/components/schemas/Money"
+          description: Nilai sisa aset saat ini (Cost - Akumulasi Depresiasi).
+        status:
+          $ref: "#/components/schemas/AssetStatus"
+
+    DepreciationSimulationResult:
+      type: object
+      properties:
+        year:
+          type: integer
+        opening_book_value:
+          $ref: "#/components/schemas/Money"
+        depreciation_expense:
+          $ref: "#/components/schemas/Money"
+        closing_book_value:
+          $ref: "#/components/schemas/Money"
+
+    # --- APPROVAL ---
+    ApprovalAction:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [APPROVE, REJECT]
+        notes:
+          type: string
+          description: Alasan approval atau rejection.
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+    description: Authentication & Authorization logic
+  - name: Master Data
+    description: Department, Cost Center, Vendors, COA
+  - name: Budgeting
+    description: Budget Planning (OPEX & CAPEX)
+  - name: CAPEX
+    description: Capital Expenditure Request & Planning
+  - name: Assets
+    description: Asset Management & Depreciation Engine
+  - name: Approvals
+    description: Centralized Workflow Engine
+
+paths:
+  # --------------------
+  # AUTHENTICATION
+  # --------------------
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login User
+      description: Mengembalikan JWT Token.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        200:
+          description: Login berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                  expires_in:
+                    type: integer
+
+  # --------------------
+  # BUDGETING MODULE
+  # --------------------
+  /budgets:
+    post:
+      tags: [Budgeting]
+      summary: Create New Budget Header
+      description: |
+        Membuat draft budget tahunan untuk departemen tertentu.
+        Validasi: Satu departemen hanya boleh punya satu budget aktif per tahun & tipe.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fiscal_year, department_id, type]
+              properties:
+                fiscal_year:
+                  type: integer
+                department_id:
+                  $ref: "#/components/schemas/UUID"
+                type:
+                  $ref: "#/components/schemas/BudgetType"
+      responses:
+        201:
+          description: Budget Created
+
+    get:
+      tags: [Budgeting]
+      summary: List Budgets
+      parameters:
+        - name: fiscal_year
+          in: query
+          schema:
+            type: integer
+        - name: department_id
+          in: query
+          schema:
+            $ref: "#/components/schemas/UUID"
+      responses:
+        200:
+          description: List of budgets
+
+  /budgets/{id}/lines:
+    post:
+      tags: [Budgeting]
+      summary: Add Budget Line
+      description: Menambahkan detail alokasi dana ke pos (COA) tertentu.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [coa_account_id, amount]
+              properties:
+                coa_account_id:
+                  $ref: "#/components/schemas/UUID"
+                cost_center_id:
+                  $ref: "#/components/schemas/UUID"
+                amount:
+                  $ref: "#/components/schemas/Money"
+      responses:
+        201:
+          description: Line Added
+
+  /budgets/{id}/utilization:
+    get:
+      tags: [Budgeting]
+      summary: Check Budget Utilization (Real-time)
+      description: |
+        Endpoint KRUSIAL. Menghitung sisa budget.
+        Rumus: Limit - (Actual Paid + Committed PR/PO).
+        Digunakan oleh frontend sebelum submit request baru untuk validasi.
+      responses:
+        200:
+          description: Calculation Result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BudgetUtilization"
+
+  # --------------------
+  # CAPEX MODULE
+  # --------------------
+  /capex-requests:
+    post:
+      tags: [CAPEX]
+      summary: Submit CAPEX Request
+      description: |
+        Request pembelian aset baru.
+        Logic:
+        1. Cek apakah budget CAPEX tersedia di /utilization.
+        2. Jika overbudget, reject otomatis atau flag 'Overbudget'.
+        3. Trigger workflow approval.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CapexRequest"
+      responses:
+        201:
+          description: Request Submitted
+
+  /capex-requests/{id}/simulate-depreciation:
+    post:
+      tags: [CAPEX]
+      summary: Simulate Depreciation Schedule
+      description: |
+        Menghitung prediksi penyusutan aset sebelum aset dibeli.
+        Berguna untuk analisis Finance.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                method:
+                  $ref: "#/components/schemas/DepreciationMethod"
+                residual_value:
+                  $ref: "#/components/schemas/Money"
+      responses:
+        200:
+          description: Simulation Result
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DepreciationSimulationResult"
+
+  # --------------------
+  # ASSET MANAGEMENT
+  # --------------------
+  /assets:
+    get:
+      tags: [Assets]
+      summary: Asset Register
+      description: Daftar seluruh aset fisik perusahaan.
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Asset"
+
+  /assets/depreciation/run:
+    post:
+      tags: [Assets]
+      summary: Run Monthly Depreciation (Batch Job Trigger)
+      description: |
+        Endpoint ini biasanya dipanggil oleh Scheduler (Cron Job).
+        Logic:
+        1. Ambil semua aset berstatus ACTIVE.
+        2. Hitung biaya depresiasi bulan ini.
+        3. Kurangi Book Value.
+        4. Generate Journal Entry (Db: Depreciation Exp, Cr: Accum. Depr).
+      responses:
+        200:
+          description: Depreciation Processed Successfully
+
+  /assets/{id}/dispose:
+    post:
+      tags: [Assets]
+      summary: Dispose/Sell Asset
+      description: |
+        Menjual atau membuang aset.
+        Logic:
+        1. Update status ke DISPOSED.
+        2. Hitung Gain/Loss on Disposal (Harga Jual - Book Value).
+        3. Generate Journal Entry otomatis.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                disposal_date:
+                  type: string
+                  format: date
+                sale_amount:
+                  $ref: "#/components/schemas/Money"
+                  description: 0 jika dibuang/rusak.
+      responses:
+        200:
+          description: Asset Disposed
+
+  # --------------------
+  # APPROVAL WORKFLOW
+  # --------------------
+  /approvals/pending:
+    get:
+      tags: [Approvals]
+      summary: Get My Pending Approvals
+      description: Mengambil list task approval yang harus diproses oleh User yang sedang login (berdasarkan Role/Department).
+      responses:
+        200:
+          description: List of pending tasks
+
+  /approvals/{id}/decide:
+    post:
+      tags: [Approvals]
+      summary: Approve or Reject
+      description: |
+        Mengubah status dokumen (Budget/CAPEX/OPEX).
+        Logic:
+        1. Update status dokumen.
+        2. Jika Approved, cek apakah perlu approval tingkat lanjut (Tiered Approval).
+        3. Jika Final Approval, trigger action (misal: create Asset placeholder).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalAction"
+      responses:
+        200:
+          description: Decision Processed
